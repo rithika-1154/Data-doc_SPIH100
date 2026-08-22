@@ -4,10 +4,50 @@
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>⭐</text></svg>" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>PRIMA — Adaptive AI Tutor for K-10</title>
+    <title>PRIMA — Adaptive AI Tutor for K-12</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link href="https://fonts.googleapis.com/css2?family=Nunito:wght@400;600;700;800;900&family=Inter:wght@400;500;600&display=swap" rel="stylesheet" />
+    <script>
+      window.addEventListener('error', function(e) {
+        const div = document.createElement('div');
+        div.style.color = '#B91C1C';
+        div.style.padding = '24px';
+        div.style.background = '#FEE2E2';
+        div.style.border = '4px solid #F87171';
+        div.style.borderRadius = '16px';
+        div.style.position = 'fixed';
+        div.style.top = '20px';
+        div.style.left = '20px';
+        div.style.right = '20px';
+        div.style.zIndex = '999999';
+        div.style.fontSize = '16px';
+        div.style.fontFamily = 'monospace';
+        div.style.whiteSpace = 'pre-wrap';
+        div.style.boxShadow = '0 10px 15px -3px rgba(0, 0, 0, 0.1)';
+        div.innerText = '⚠️ PRIMA RUNTIME ERROR:\n' + e.message + '\n\nSource: ' + e.filename + ':' + e.lineno + ':' + e.colno + '\n\nStack:\n' + (e.error ? e.error.stack : 'No stack trace available');
+        document.body.appendChild(div);
+      });
+      window.addEventListener('unhandledrejection', function(e) {
+        const div = document.createElement('div');
+        div.style.color = '#B91C1C';
+        div.style.padding = '24px';
+        div.style.background = '#FEE2E2';
+        div.style.border = '4px solid #F87171';
+        div.style.borderRadius = '16px';
+        div.style.position = 'fixed';
+        div.style.top = '20px';
+        div.style.left = '20px';
+        div.style.right = '20px';
+        div.style.zIndex = '999999';
+        div.style.fontSize = '16px';
+        div.style.fontFamily = 'monospace';
+        div.style.whiteSpace = 'pre-wrap';
+        div.style.boxShadow = '0 10px 15px -3px rgba(0, 0, 0, 0.1)';
+        div.innerText = '⚠️ PRIMA UNHANDLED REJECTION:\n' + e.reason;
+        document.body.appendChild(div);
+      });
+    </script>
   </head>
   <body>
     <div id="root"></div>

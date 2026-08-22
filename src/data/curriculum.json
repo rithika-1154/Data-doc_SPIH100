@@ -1,0 +1,86 @@
+{
+  "subject": "Mathematics",
+  "grade_range": "3-5",
+  "topics": [
+    {
+      "id": "fractions",
+      "title": "Fractions",
+      "concepts": [
+        {
+          "id": "fraction_basics",
+          "title": "Whole and Parts",
+          "difficulty": 1,
+          "description": "Understanding that a fraction represents parts of a whole divided into equal sharing size.",
+          "prerequisites": [],
+          "diagnostic_question": "If we cut a pizza into 4 slices and eat 1, how do we write the eaten part?",
+          "analogies": ["Cake sharing", "Pizza slices"]
+        },
+        {
+          "id": "denominator_understanding",
+          "title": "Understanding Denominators",
+          "difficulty": 1,
+          "description": "Understanding that the denominator represents the size/number of equal parts in one whole.",
+          "prerequisites": ["fraction_basics"]
+        },
+        {
+          "id": "fraction_comparison",
+          "title": "Comparing Fractions",
+          "difficulty": 2,
+          "prerequisites": ["denominator_understanding"],
+          "misconceptions": [
+            {
+              "id": "M001",
+              "pattern": "larger_denominator_larger_fraction",
+              "diagnostic": "1/4 is greater than 1/2 because 4 is greater than 2",
+              "intervention": "pizza_counter_example",
+              "verification": "compare_1_2_and_1_10"
+            }
+          ]
+        },
+        {
+          "id": "fraction_addition",
+          "title": "Adding Fractions",
+          "difficulty": 3,
+          "prerequisites": ["fraction_comparison"],
+          "misconceptions": [
+            {
+              "id": "M003",
+              "pattern": "add_denominators",
+              "diagnostic": "2/4 + 1/4 = 3/8 because 2+1=3 and 4+4=8",
+              "intervention": "combine_pizza_slices",
+              "verification": "add_1_5_and_2_5"
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "decimals",
+      "title": "Decimals",
+      "concepts": [
+        {
+          "id": "decimal_place_value",
+          "title": "Decimal Place Value",
+          "difficulty": 1,
+          "description": "Understanding tenths, hundredths, and the significance of the decimal point.",
+          "prerequisites": []
+        },
+        {
+          "id": "decimal_comparison",
+          "title": "Comparing Decimals",
+          "difficulty": 2,
+          "prerequisites": ["decimal_place_value"],
+          "misconceptions": [
+            {
+              "id": "M002",
+              "pattern": "longer_decimal_is_larger",
+              "diagnostic": "0.15 is greater than 0.4 because 15 is greater than 4",
+              "intervention": "place_value_grid",
+              "verification": "compare_0.08_and_0.3"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
