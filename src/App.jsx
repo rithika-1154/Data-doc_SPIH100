@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useState, useEffect, useRef } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import {
   Sparkles, Volume2, Shield, ArrowRight,
@@ -594,6 +594,10 @@ function LiveDemoWidget({ lang, activeMode, setActiveMode }) {
   // Voice & Interaction states
   const [activeScenario, setActiveScenario] = useState('1') // '1' | '2' | '3'
   const [speakerState, setSpeakerState] = useState('idle') // 'idle' | 'student_speaking' | 'prima_speaking' | 'listening' | 'thinking'
+  const speakerStateRef = useRef('idle')
+  useEffect(() => {
+    speakerStateRef.current = speakerState
+  }, [speakerState])
   const [cakeSlices, setCakeSlices] = useState(4) // 2 | 4 | 8
   const [eatenSlices, setEatenSlices] = useState([false, false, false, false])
   
@@ -635,43 +639,12 @@ function LiveDemoWidget({ lang, activeMode, setActiveMode }) {
     }
   }
 
-  // Web Speech Recognition with real-time Web Audio analysis
-  const startSpeechRecognition = async () => {
+  // Web Speech Recognition driven by native Web Speech API signals (confidence, speech rate)
+  const startSpeechRecognition = () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
     if (!SpeechRecognition) {
       alert("Web Speech recognition is not supported in this browser. Please type your response instead!")
       return
-    }
-
-    let stream;
-    let audioCtx;
-    let analyser;
-    let volumes = [];
-    let volumeInterval;
-
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const source = audioCtx.createMediaStreamSource(stream);
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-
-      const bufferLength = analyser.frequencyBinCount;
-      const dataArray = new Uint8Array(bufferLength);
-
-      volumeInterval = setInterval(() => {
-        analyser.getByteTimeDomainData(dataArray);
-        let sum = 0;
-        for (let i = 0; i < bufferLength; i++) {
-          const val = (dataArray[i] - 128) / 128;
-          sum += val * val;
-        }
-        const rms = Math.sqrt(sum / bufferLength);
-        volumes.push(rms);
-      }, 50);
-    } catch (e) {
-      console.warn("Could not access microphone for Web Audio analysis:", e);
     }
 
     const rec = new SpeechRecognition()
@@ -683,19 +656,16 @@ function LiveDemoWidget({ lang, activeMode, setActiveMode }) {
     setSpeakerState('listening')
 
     rec.onresult = (event) => {
-      clearInterval(volumeInterval);
       const result = event.results[0][0];
       const speechToText = result.transcript;
       const confidence = result.confidence || 0.85;
       const duration = (Date.now() - startTime) / 1000;
 
-      // Calculate average volume
-      const avgVol = volumes.length > 0 ? (volumes.reduce((a, b) => a + b, 0) / volumes.length) : 0.05;
-      // Calculate speech rate
+      // Calculate speech rate (words per second)
       const wordCount = speechToText.split(/\s+/).length;
-      const rate = duration > 0 ? (wordCount / duration) : 2;
+      const speechRate = duration > 0 ? (wordCount / duration) : 2.5;
 
-      // Classify mood dynamically
+      // Classify mood dynamically using Web Speech API signal
       let finalMood = 'Engaged & Steady';
       let badge = '🟢';
 
@@ -705,13 +675,10 @@ function LiveDemoWidget({ lang, activeMode, setActiveMode }) {
       if (isSafetyText) {
         finalMood = 'Anxious / Distressed';
         badge = '🔴';
-      } else if (confidence < 0.75 && rate < 1.8) {
+      } else if (confidence < 0.75 || speechRate < 1.5) {
         finalMood = 'Hesitant / Reflective';
         badge = '🟡';
-      } else if (avgVol < 0.015) {
-        finalMood = 'Soft-spoken / Shy';
-        badge = '🔵';
-      } else if (confidence > 0.88 && avgVol > 0.04) {
+      } else if (confidence > 0.88 && speechRate >= 2.0) {
         finalMood = 'Confident & Expressive';
         badge = '🟢';
       }
@@ -726,26 +693,19 @@ function LiveDemoWidget({ lang, activeMode, setActiveMode }) {
       setCustomInputText(speechToText)
       setSpeakerState('thinking')
 
-      if (stream) stream.getTracks().forEach(t => t.stop());
-      if (audioCtx && audioCtx.state !== 'closed') { try { audioCtx.close(); } catch (e) {} }
-
       setTimeout(() => {
         processCustomInput(speechToText)
       }, 1200)
     }
 
     rec.onerror = () => {
-      clearInterval(volumeInterval);
-      if (stream) stream.getTracks().forEach(t => t.stop());
-      if (audioCtx && audioCtx.state !== 'closed') { try { audioCtx.close(); } catch (e) {} }
       setSpeakerState('idle')
     }
 
     rec.onend = () => {
-      clearInterval(volumeInterval);
-      if (stream) stream.getTracks().forEach(t => t.stop());
-      if (audioCtx && audioCtx.state !== 'closed') { try { audioCtx.close(); } catch (e) {} }
-      if (speakerState === 'listening') setSpeakerState('idle')
+      if (speakerStateRef.current === 'listening') {
+        setSpeakerState('idle')
+      }
     }
 
     rec.start()
@@ -1395,6 +1355,10 @@ function ImmersiveTeachingSession({
 
   // Socratic conversation states
   const [speakerState, setSpeakerState] = useState('idle') // 'idle' | 'listening' | 'speaking' | 'thinking'
+  const speakerStateRef = useRef('idle')
+  useEffect(() => {
+    speakerStateRef.current = speakerState
+  }, [speakerState])
   const [conversationHistory, setConversationHistory] = useState([])
   const [customText, setCustomText] = useState('')
   const [safetyTriggered, setSafetyTriggered] = useState(false)
@@ -1467,43 +1431,12 @@ function ImmersiveTeachingSession({
     speakVoice(initGreet)
   }, [selectedTopic, selectedClass])
 
-  // Browser speech recognition with real-time Web Audio analysis
-  const triggerVoiceInput = async () => {
+  // Browser speech recognition driven by native Web Speech API signals (confidence, speech rate)
+  const triggerVoiceInput = () => {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition
     if (!SpeechRec) {
       alert("Voice speech recognition is not supported in this browser. Please type below!")
       return
-    }
-
-    let stream;
-    let audioCtx;
-    let analyser;
-    let volumes = [];
-    let volumeInterval;
-
-    try {
-      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      const source = audioCtx.createMediaStreamSource(stream);
-      analyser = audioCtx.createAnalyser();
-      analyser.fftSize = 256;
-      source.connect(analyser);
-
-      const bufferLength = analyser.frequencyBinCount;
-      const dataArray = new Uint8Array(bufferLength);
-
-      volumeInterval = setInterval(() => {
-        analyser.getByteTimeDomainData(dataArray);
-        let sum = 0;
-        for (let i = 0; i < bufferLength; i++) {
-          const val = (dataArray[i] - 128) / 128;
-          sum += val * val;
-        }
-        const rms = Math.sqrt(sum / bufferLength);
-        volumes.push(rms);
-      }, 50);
-    } catch (e) {
-      console.warn("Could not access microphone for Web Audio analysis:", e);
     }
 
     const rec = new SpeechRec()
@@ -1514,19 +1447,16 @@ function ImmersiveTeachingSession({
     setSpeakerState('listening')
 
     rec.onresult = (e) => {
-      clearInterval(volumeInterval);
       const result = e.results[0][0];
       const txt = result.transcript;
       const confidence = result.confidence || 0.85;
       const duration = (Date.now() - startTime) / 1000;
 
-      // Calculate average volume
-      const avgVol = volumes.length > 0 ? (volumes.reduce((a, b) => a + b, 0) / volumes.length) : 0.05;
       // Calculate speech rate (words per second)
       const wordCount = txt.split(/\s+/).length;
-      const rate = duration > 0 ? (wordCount / duration) : 2;
+      const speechRate = duration > 0 ? (wordCount / duration) : 2.5;
 
-      // Analyze vocal characteristics for mood
+      // Classify mood dynamically using Web Speech API signal
       let finalMood = 'Engaged & Steady';
       let badge = '🟢';
 
@@ -1536,13 +1466,10 @@ function ImmersiveTeachingSession({
       if (isSafetyText) {
         finalMood = 'Anxious / Distressed';
         badge = '🔴';
-      } else if (confidence < 0.75 && rate < 1.8) {
+      } else if (confidence < 0.75 || speechRate < 1.5) {
         finalMood = 'Hesitant / Reflective';
         badge = '🟡';
-      } else if (avgVol < 0.015) {
-        finalMood = 'Soft-spoken / Shy';
-        badge = '🔵';
-      } else if (confidence > 0.88 && avgVol > 0.04) {
+      } else if (confidence > 0.88 && speechRate >= 2.0) {
         finalMood = 'Confident & Expressive';
         badge = '🟢';
       }
@@ -1554,24 +1481,17 @@ function ImmersiveTeachingSession({
       setCustomText(txt)
       setSpeakerState('thinking')
 
-      if (stream) stream.getTracks().forEach(t => t.stop());
-      if (audioCtx && audioCtx.state !== 'closed') { try { audioCtx.close(); } catch (e) {} }
-
       setTimeout(() => processInput(txt), 1000)
     }
 
     rec.onerror = () => {
-      clearInterval(volumeInterval);
-      if (stream) stream.getTracks().forEach(t => t.stop());
-      if (audioCtx && audioCtx.state !== 'closed') { try { audioCtx.close(); } catch (e) {} }
       setSpeakerState('idle')
     }
 
     rec.onend = () => {
-      clearInterval(volumeInterval);
-      if (stream) stream.getTracks().forEach(t => t.stop());
-      if (audioCtx && audioCtx.state !== 'closed') { try { audioCtx.close(); } catch (e) {} }
-      if (speakerState === 'listening') setSpeakerState('idle')
+      if (speakerStateRef.current === 'listening') {
+        setSpeakerState('idle')
+      }
     }
 
     rec.start()
