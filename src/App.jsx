@@ -727,7 +727,7 @@ function LiveDemoWidget({ lang, activeMode, setActiveMode }) {
       setSpeakerState('thinking')
 
       if (stream) stream.getTracks().forEach(t => t.stop());
-      if (audioCtx) audioCtx.close();
+      if (audioCtx && audioCtx.state !== 'closed') { try { audioCtx.close(); } catch (e) {} }
 
       setTimeout(() => {
         processCustomInput(speechToText)
@@ -737,14 +737,14 @@ function LiveDemoWidget({ lang, activeMode, setActiveMode }) {
     rec.onerror = () => {
       clearInterval(volumeInterval);
       if (stream) stream.getTracks().forEach(t => t.stop());
-      if (audioCtx) audioCtx.close();
+      if (audioCtx && audioCtx.state !== 'closed') { try { audioCtx.close(); } catch (e) {} }
       setSpeakerState('idle')
     }
 
     rec.onend = () => {
       clearInterval(volumeInterval);
       if (stream) stream.getTracks().forEach(t => t.stop());
-      if (audioCtx) audioCtx.close();
+      if (audioCtx && audioCtx.state !== 'closed') { try { audioCtx.close(); } catch (e) {} }
       if (speakerState === 'listening') setSpeakerState('idle')
     }
 
@@ -1555,7 +1555,7 @@ function ImmersiveTeachingSession({
       setSpeakerState('thinking')
 
       if (stream) stream.getTracks().forEach(t => t.stop());
-      if (audioCtx) audioCtx.close();
+      if (audioCtx && audioCtx.state !== 'closed') { try { audioCtx.close(); } catch (e) {} }
 
       setTimeout(() => processInput(txt), 1000)
     }
@@ -1563,14 +1563,14 @@ function ImmersiveTeachingSession({
     rec.onerror = () => {
       clearInterval(volumeInterval);
       if (stream) stream.getTracks().forEach(t => t.stop());
-      if (audioCtx) audioCtx.close();
+      if (audioCtx && audioCtx.state !== 'closed') { try { audioCtx.close(); } catch (e) {} }
       setSpeakerState('idle')
     }
 
     rec.onend = () => {
       clearInterval(volumeInterval);
       if (stream) stream.getTracks().forEach(t => t.stop());
-      if (audioCtx) audioCtx.close();
+      if (audioCtx && audioCtx.state !== 'closed') { try { audioCtx.close(); } catch (e) {} }
       if (speakerState === 'listening') setSpeakerState('idle')
     }
 
