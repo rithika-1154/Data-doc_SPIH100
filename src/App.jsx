@@ -1606,6 +1606,11 @@ function ImmersiveTeachingSession({
   const [safetyTriggered, setSafetyTriggered] = useState(false)
   const [activeStep, setActiveStep] = useState(0)
 
+  // Real-time emotional telemetry states
+  const [detectedMood, setDetectedMood] = useState('Engaged & Steady')
+  const [moodBadge, setMoodBadge] = useState('🟢')
+  const [vocalConfidence, setVocalConfidence] = useState(85)
+
   // Visual aids details
   const [cakeSlices, setCakeSlices] = useState(4)
   const [eatenSlices, setEatenSlices] = useState([false, false, false, false])
@@ -1668,26 +1673,113 @@ function ImmersiveTeachingSession({
     speakVoice(initGreet)
   }, [selectedTopic, selectedClass])
 
-  // Browser speech recognition
-  const triggerVoiceInput = () => {
+  // Browser speech recognition with real-time Web Audio analysis
+  const triggerVoiceInput = async () => {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition
     if (!SpeechRec) {
       alert("Voice speech recognition is not supported in this browser. Please type below!")
       return
     }
+
+    let stream;
+    let audioCtx;
+    let analyser;
+    let volumes = [];
+    let volumeInterval;
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const source = audioCtx.createMediaStreamSource(stream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+
+      const bufferLength = analyser.frequencyBinCount;
+      const dataArray = new Uint8Array(bufferLength);
+
+      volumeInterval = setInterval(() => {
+        analyser.getByteTimeDomainData(dataArray);
+        let sum = 0;
+        for (let i = 0; i < bufferLength; i++) {
+          const val = (dataArray[i] - 128) / 128;
+          sum += val * val;
+        }
+        const rms = Math.sqrt(sum / bufferLength);
+        volumes.push(rms);
+      }, 50);
+    } catch (e) {
+      console.warn("Could not access microphone for Web Audio analysis:", e);
+    }
+
     const rec = new SpeechRec()
     rec.lang = lang === 'हिंदी' ? 'hi-IN' : lang === 'తెలుగు' ? 'te-IN' : 'en-US'
     rec.interimResults = false
-    
+
+    const startTime = Date.now();
     setSpeakerState('listening')
+
     rec.onresult = (e) => {
-      const txt = e.results[0][0].transcript
+      clearInterval(volumeInterval);
+      const result = e.results[0][0];
+      const txt = result.transcript;
+      const confidence = result.confidence || 0.85;
+      const duration = (Date.now() - startTime) / 1000;
+
+      // Calculate average volume
+      const avgVol = volumes.length > 0 ? (volumes.reduce((a, b) => a + b, 0) / volumes.length) : 0.05;
+      // Calculate speech rate (words per second)
+      const wordCount = txt.split(/\s+/).length;
+      const rate = duration > 0 ? (wordCount / duration) : 2;
+
+      // Analyze vocal characteristics for mood
+      let finalMood = 'Engaged & Steady';
+      let badge = '🟢';
+
+      const lowerText = txt.toLowerCase();
+      const isSafetyText = ['hurt', 'scared', 'cry', 'alone', 'danger', 'abuse', 'दर्द', 'डर', 'భయం'].some(word => lowerText.includes(word));
+
+      if (isSafetyText) {
+        finalMood = 'Anxious / Distressed';
+        badge = '🔴';
+      } else if (confidence < 0.75 && rate < 1.8) {
+        finalMood = 'Hesitant / Reflective';
+        badge = '🟡';
+      } else if (avgVol < 0.015) {
+        finalMood = 'Soft-spoken / Shy';
+        badge = '🔵';
+      } else if (confidence > 0.88 && avgVol > 0.04) {
+        finalMood = 'Confident & Expressive';
+        badge = '🟢';
+      }
+
+      setDetectedMood(finalMood);
+      setMoodBadge(badge);
+      setVocalConfidence(Math.round(confidence * 100));
+
       setCustomText(txt)
       setSpeakerState('thinking')
+
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (audioCtx) audioCtx.close();
+
       setTimeout(() => processInput(txt), 1000)
     }
-    rec.onerror = () => setSpeakerState('idle')
-    rec.onend = () => { if (speakerState === 'listening') setSpeakerState('idle') }
+
+    rec.onerror = () => {
+      clearInterval(volumeInterval);
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (audioCtx) audioCtx.close();
+      setSpeakerState('idle')
+    }
+
+    rec.onend = () => {
+      clearInterval(volumeInterval);
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (audioCtx) audioCtx.close();
+      if (speakerState === 'listening') setSpeakerState('idle')
+    }
+
     rec.start()
   }
 
@@ -1789,225 +1881,7 @@ function ImmersiveTeachingSession({
     setTimeout(() => setSpeakerState('idle'), 4000)
   }
 
-  // Walkthrough sequences (Student A / Student B)
-  const startWalkthrough = (mode, step) => {
-    setActiveStep(step)
-    setSafetyTriggered(false)
-    let sText = ""
-    let pText = ""
 
-    if (isK5) {
-      // K-5 walkthroughs
-      if (selectedTopic === 'Fractions') {
-        if (mode === 'student_a') {
-          if (step === 1) {
-            pText = getK5Greeting()
-            setConversationHistory([{ sender: 'prima', text: pText }])
-          } else if (step === 2) {
-            sText = "I think 2/4 + 1/4 = 3/8 because 2+1=3 and 4+4=8."
-            pText = "No stress Aarav! But did the size of the slices change when we combined them? Let's check the cake visualizer below."
-            setCakeSlices(4)
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          } else if (step === 3) {
-            sText = "Oh! Dividing into 8 slices makes them smaller! The size stays 4."
-            pText = "Perfect! So what is the actual sum of 2 slices of size 4 and 1 slice of size 4?"
-            setConversationHistory([
-              { sender: 'student', text: "Combining slices doesn't change their size..." },
-              { sender: 'prima', text: pText }
-            ])
-          } else if (step === 4) {
-            sText = "It is 3/4!"
-            pText = "Wonderful! Mastery Verified Aarav! Excellent reasoning."
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          }
-        } else {
-          // Confident student
-          if (step === 1) {
-            pText = getK5Greeting()
-            setConversationHistory([{ sender: 'prima', text: pText }])
-          } else if (step === 2) {
-            sText = "It is 1/4, and if we eat two pieces it is 2/4 which is half."
-            pText = "Fantastic Aarav! Would 1/2 still be bigger than 1/10? Why?"
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          } else if (step === 3) {
-            sText = "Yes, because splitting into 2 parts gives much larger pieces than splitting into 10 parts!"
-            pText = "Exceptional reasoning! Mastery verified. Advancing to algebraic variables."
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          }
-        }
-      } else if (selectedTopic === 'Decimals') {
-        if (mode === 'student_a') {
-          if (step === 1) {
-            pText = getK5Greeting()
-            setConversationHistory([{ sender: 'prima', text: pText }])
-          } else if (step === 2) {
-            sText = "0.15 is bigger because 15 is bigger than 4."
-            pText = "Good try Aarav! But look at the grids below. 0.4 represents 4 tenths (40 blocks shaded) while 0.15 is only 15 blocks. See the difference?"
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          } else if (step === 3) {
-            sText = "Oh, I see! 0.4 is actually 40 blocks out of 100! So 0.4 is larger."
-            pText = "Perfect! Let's verify: is 0.3 still bigger than 0.08? Why?"
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          } else if (step === 4) {
-            sText = "Yes, because 0.3 is 30 hundredths and 0.08 is only 8 hundredths!"
-            pText = "Sensational! Mastery verified."
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          }
-        } else {
-          if (step === 1) {
-            pText = getK5Greeting()
-            setConversationHistory([{ sender: 'prima', text: pText }])
-          } else if (step === 2) {
-            sText = "0.4 is larger because it equals 40 hundredths, whereas 0.15 is 15 hundredths."
-            pText = "Exactly! Let's verify: is 0.3 bigger than 0.08? Why?"
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          } else if (step === 3) {
-            sText = "Yes, 0.3 is 30 hundredths and 0.08 is 8 hundredths."
-            pText = "Perfect explanation Aarav! Mastery verified. Advancing to negative decimals."
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          }
-        }
-      } else {
-        // Multiplication
-        if (mode === 'student_a') {
-          if (step === 1) {
-            pText = getK5Greeting()
-            setConversationHistory([{ sender: 'prima', text: pText }])
-          } else if (step === 2) {
-            sText = "I think it is 7 because 3 + 4 = 7."
-            pText = "Ah! That is adding. But multiplication means groups of items. We have 3 bags, and EACH bag has 4 stars. Count them in the boxes below!"
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          } else if (step === 3) {
-            sText = "Oh, so 4 + 4 + 4. That is 12!"
-            pText = "Spot on! Yes, repeated addition is multiplication! 3 times 4 is 12!"
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          } else if (step === 4) {
-            sText = "So 4 groups of 5 would be 20 stars?"
-            pText = "Amazing! You verified the concept! Mastery verified Aarav."
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          }
-        } else {
-          if (step === 1) {
-            pText = getK5Greeting()
-            setConversationHistory([{ sender: 'prima', text: pText }])
-          } else if (step === 2) {
-            sText = "It is 12 stars, because 3 groups of 4 equals 12."
-            pText = "Perfect! What if we have 5 groups of 4 stars? How many stars total?"
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          } else if (step === 3) {
-            sText = "That would be 20 stars total."
-            pText = "Fantastic calculation! Mastery verified. Accelerating to basic algebraic terms."
-            setConversationHistory([
-              { sender: 'student', text: sText },
-              { sender: 'prima', text: pText }
-            ])
-          }
-        }
-      }
-    } else {
-      // 6-12 walkthroughs
-      const data = topicData
-      if (mode === 'student_a') {
-        if (step === 1) {
-          pText = `Let's solve this math concept together. Question: ${data.question}`
-          setConversationHistory([{ sender: 'prima', text: pText }])
-        } else if (step === 2) {
-          sText = data.studentAWalkthrough[0].text
-          pText = data.studentAWalkthrough[0].reply
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          setHintsShown(1)
-        } else if (step === 3) {
-          sText = data.studentAWalkthrough[1].text
-          pText = data.studentAWalkthrough[1].reply
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          setHintsShown(2)
-        } else if (step === 4) {
-          sText = data.studentAWalkthrough[2].text
-          pText = data.studentAWalkthrough[2].reply
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          setMasteryScore(78)
-          setMasteryHistory(prev => [...prev, 78])
-        }
-      } else {
-        // Confident learner
-        if (step === 1) {
-          pText = `Let's solve this math concept together. Question: ${data.question}`
-          setConversationHistory([{ sender: 'prima', text: pText }])
-        } else if (step === 2) {
-          sText = data.studentBWalkthrough[0].text
-          pText = data.studentBWalkthrough[0].reply
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          setMasteryScore(82)
-          setMasteryHistory(prev => [...prev, 82])
-        } else if (step === 3) {
-          sText = data.studentBWalkthrough[1].text
-          pText = data.studentBWalkthrough[1].reply
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          setMasteryScore(95)
-          setMasteryHistory(prev => [...prev, 95])
-          setDifficultyLevel(4)
-        }
-      }
-    }
-
-    setSpeakerState('speaking')
-    speakVoice(pText)
-    setTimeout(() => setSpeakerState('idle'), 3500)
-  }
 
   // Draw Waveform monitor
   const renderWave = () => {
@@ -2120,43 +1994,7 @@ function ImmersiveTeachingSession({
         </div>
       </header>
 
-      {/* DUAL STUDENT CONTROLLER (FOR JUDGES) */}
-      <div className="bg-[#F2CC8F]/30 border-2 border-[#1E293B] rounded-2xl p-4 text-center max-w-xl mx-auto shadow-sm mb-6 w-full">
-        <span className="text-[9px] font-black uppercase text-[#1E293B]/60 tracking-wider block mb-2">
-          Judge Demo Controller (Walkthrough Step Selector)
-        </span>
-        <div className="flex flex-wrap justify-center gap-3">
-          <div className="w-full sm:w-auto flex items-center gap-2 justify-center border-b sm:border-b-0 sm:border-r border-[#1E293B]/10 pb-2 sm:pb-0 sm:pr-4">
-            <span className="text-xs font-bold text-[#E07A5F]">👦 Student A: Struggler</span>
-            {[1, 2, 3, 4].map(step => (
-              <button
-                key={step}
-                onClick={() => startWalkthrough('student_a', step)}
-                className={`w-7 h-7 rounded-full text-xs font-black border transition-all cursor-pointer ${
-                  activeStep === step ? 'bg-[#E07A5F] text-white border-[#1E293B] shadow-sm' : 'bg-white border-[#1E293B]/20 hover:bg-[#FAF8F5]'
-                }`}
-              >
-                {step}
-              </button>
-            ))}
-          </div>
 
-          <div className="w-full sm:w-auto flex items-center gap-2 justify-center pl-2">
-            <span className="text-xs font-bold text-[#81B29A]">👧 Student B: Confident</span>
-            {[1, 2, 3].map(step => (
-              <button
-                key={step}
-                onClick={() => startWalkthrough('student_b', step)}
-                className={`w-7 h-7 rounded-full text-xs font-black border transition-all cursor-pointer ${
-                  activeStep === step ? 'bg-[#81B29A] text-white border-[#1E293B] shadow-sm' : 'bg-white border-[#1E293B]/20 hover:bg-[#FAF8F5]'
-                }`}
-              >
-                {step}
-              </button>
-            ))}
-          </div>
-        </div>
-      </div>
 
       {/* CORE INTERACTION SECTION */}
       <div className="flex-grow grid lg:grid-cols-12 gap-8 items-stretch mb-6">
@@ -2342,19 +2180,36 @@ function ImmersiveTeachingSession({
               {renderWave()}
             </div>
 
-            <div>
-              <span className="text-[9px] font-black uppercase text-[#1E293B]/40 block mb-1">
-                {isK5 ? 'Mood Check' : 'Telemetry Status'}
-              </span>
+            <div className="space-y-3">
               {isK5 ? (
-                <div className="inline-flex items-center gap-1.5 bg-[#FAF8F5] border border-[#1E293B]/20 rounded-xl px-3 py-1.5 text-xs font-black text-[#1E293B]">
-                  <span>🟢</span>
-                  <span>Aarav is happy & engaged</span>
-                </div>
+                <>
+                  <div>
+                    <span className="text-[9px] font-black uppercase text-[#1E293B]/40 block mb-1">Detected Mood State</span>
+                    <div className="inline-flex items-center gap-1.5 bg-[#FAF8F5] border border-[#1E293B]/20 rounded-xl px-3 py-1 text-xs font-black text-[#1E293B]">
+                      <span>{moodBadge}</span>
+                      <span>{detectedMood}</span>
+                    </div>
+                  </div>
+                  <div>
+                    <span className="text-[9px] font-black uppercase text-[#1E293B]/40 block mb-1">Vocal Confidence</span>
+                    <div className="flex items-center gap-2">
+                      <div className="flex-grow bg-[#FAF8F5] border border-[#1E293B]/20 rounded-full h-3 overflow-hidden p-0.5">
+                        <div 
+                          className="bg-[#81B29A] h-full rounded-full transition-all duration-300"
+                          style={{ width: `${vocalConfidence}%` }}
+                        />
+                      </div>
+                      <span className="text-[10px] font-black text-[#1E293B]">{vocalConfidence}%</span>
+                    </div>
+                  </div>
+                </>
               ) : (
-                <div className="space-y-1 text-[10px] font-black text-[#1E293B]/80">
-                  <p>🔥 Streak: {streak} correct in a row</p>
-                  <p>📊 Mastery Level: {masteryScore}%</p>
+                <div>
+                  <span className="text-[9px] font-black uppercase text-[#1E293B]/40 block mb-1">Telemetry Status</span>
+                  <div className="space-y-1 text-[10px] font-black text-[#1E293B]/80">
+                    <p>🔥 Streak: {streak} correct in a row</p>
+                    <p>📊 Mastery Level: {masteryScore}%</p>
+                  </div>
                 </div>
               )}
             </div>
@@ -2397,80 +2252,7 @@ function ImmersiveTeachingSession({
             {/* Response Input panel */}
             <div className="border-t border-[#1E293B]/10 pt-4 space-y-4">
               
-              {/* Presets helpers */}
-              <div className="flex flex-wrap gap-2 justify-center">
-                {isK5 ? (
-                  selectedTopic === 'Fractions' ? (
-                    <>
-                      <button
-                        onClick={() => processInput("I think 2/4 + 1/4 = 3/8 because we add denominators!")}
-                        className="bg-white border border-[#1E293B] px-2.5 py-1 rounded-xl text-[9px] font-black shadow-[1.5px_1.5px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                      >
-                        🍕 Denominator addition mistake (3/8)
-                      </button>
-                      <button
-                        onClick={() => processInput("The answer is 3/4")}
-                        className="bg-white border border-[#1E293B] px-2.5 py-1 rounded-xl text-[9px] font-black shadow-[1.5px_1.5px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                      >
-                        🍕 Correct Answer (3/4)
-                      </button>
-                    </>
-                  ) : selectedTopic === 'Decimals' ? (
-                    <>
-                      <button
-                        onClick={() => processInput("0.15 is bigger because 15 is larger than 4")}
-                        className="bg-white border border-[#1E293B] px-2.5 py-1 rounded-xl text-[9px] font-black shadow-[1.5px_1.5px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                      >
-                        🔢 Longer decimal error (0.15)
-                      </button>
-                      <button
-                        onClick={() => processInput("0.4 is larger because it equals 40 hundredths")}
-                        className="bg-white border border-[#1E293B] px-2.5 py-1 rounded-xl text-[9px] font-black shadow-[1.5px_1.5px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                      >
-                        🔢 Correct Answer (0.4)
-                      </button>
-                    </>
-                  ) : (
-                    <>
-                      <button
-                        onClick={() => processInput("It is 7 because 3 + 4 = 7")}
-                        className="bg-white border border-[#1E293B] px-2.5 py-1 rounded-xl text-[9px] font-black shadow-[1.5px_1.5px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                      >
-                        🍎 Addition instead of multiply (7)
-                      </button>
-                      <button
-                        onClick={() => processInput("It is 12 stars in total")}
-                        className="bg-white border border-[#1E293B] px-2.5 py-1 rounded-xl text-[9px] font-black shadow-[1.5px_1.5px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                      >
-                        🍎 Correct Answer (12)
-                      </button>
-                    </>
-                  )
-                ) : (
-                  // Academic modes answers presets
-                  <>
-                    <button
-                      onClick={() => processInput(`My answer is ${topicData.commonMistake}`)}
-                      className="bg-white border border-[#1E293B] px-2.5 py-1 rounded-xl text-[9px] font-black shadow-[1.5px_1.5px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer text-[#E07A5F]"
-                    >
-                      ✏️ Simulate common misconception
-                    </button>
-                    <button
-                      onClick={() => processInput(`My answer is ${topicData.correctAnswer}`)}
-                      className="bg-white border border-[#1E293B] px-2.5 py-1 rounded-xl text-[9px] font-black shadow-[1.5px_1.5px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer text-[#81B29A]"
-                    >
-                      ✏️ Simulate correct solution
-                    </button>
-                  </>
-                )}
 
-                <button
-                  onClick={triggerPredefinedSafety}
-                  className="bg-[#E07A5F]/10 border border-[#E07A5F] text-[#E07A5F] px-2.5 py-1 rounded-xl text-[9px] font-black shadow-[1.5px_1.5px_0px_0px_rgba(224,122,95,1)] hover:-translate-y-[1px] cursor-pointer"
-                >
-                  ⚠️ Simulate distress red flag
-                </button>
-              </div>
 
               {/* Input block */}
               <div className="flex gap-2">
