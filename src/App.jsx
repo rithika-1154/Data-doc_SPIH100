@@ -602,9 +602,7 @@ function LiveDemoWidget({ lang, activeMode, setActiveMode }) {
   const [conversationHistory, setConversationHistory] = useState([])
   const [safetyTriggered, setSafetyTriggered] = useState(false)
 
-  // Demo walkthrough states
-  const [demoMode, setDemoMode] = useState('interactive') // 'interactive' | 'student_a' | 'student_b'
-  const [demoStep, setDemoStep] = useState(0)
+
 
   // Student profile state (Telemetry & Debug Panel)
   const [studentState, setStudentState] = useState({
@@ -637,34 +635,116 @@ function LiveDemoWidget({ lang, activeMode, setActiveMode }) {
     }
   }
 
-  // Web Speech Recognition
-  const startSpeechRecognition = () => {
+  // Web Speech Recognition with real-time Web Audio analysis
+  const startSpeechRecognition = async () => {
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition
     if (!SpeechRecognition) {
       alert("Web Speech recognition is not supported in this browser. Please type your response instead!")
       return
     }
+
+    let stream;
+    let audioCtx;
+    let analyser;
+    let volumes = [];
+    let volumeInterval;
+
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+      const source = audioCtx.createMediaStreamSource(stream);
+      analyser = audioCtx.createAnalyser();
+      analyser.fftSize = 256;
+      source.connect(analyser);
+
+      const bufferLength = analyser.frequencyBinCount;
+      const dataArray = new Uint8Array(bufferLength);
+
+      volumeInterval = setInterval(() => {
+        analyser.getByteTimeDomainData(dataArray);
+        let sum = 0;
+        for (let i = 0; i < bufferLength; i++) {
+          const val = (dataArray[i] - 128) / 128;
+          sum += val * val;
+        }
+        const rms = Math.sqrt(sum / bufferLength);
+        volumes.push(rms);
+      }, 50);
+    } catch (e) {
+      console.warn("Could not access microphone for Web Audio analysis:", e);
+    }
+
     const rec = new SpeechRecognition()
     rec.lang = lang === 'हिंदी' ? 'hi-IN' : lang === 'తెలుగు' ? 'te-IN' : 'en-US'
     rec.interimResults = false
     rec.maxAlternatives = 1
 
+    const startTime = Date.now();
     setSpeakerState('listening')
 
     rec.onresult = (event) => {
-      const speechToText = event.results[0][0].transcript
+      clearInterval(volumeInterval);
+      const result = event.results[0][0];
+      const speechToText = result.transcript;
+      const confidence = result.confidence || 0.85;
+      const duration = (Date.now() - startTime) / 1000;
+
+      // Calculate average volume
+      const avgVol = volumes.length > 0 ? (volumes.reduce((a, b) => a + b, 0) / volumes.length) : 0.05;
+      // Calculate speech rate
+      const wordCount = speechToText.split(/\s+/).length;
+      const rate = duration > 0 ? (wordCount / duration) : 2;
+
+      // Classify mood dynamically
+      let finalMood = 'Engaged & Steady';
+      let badge = '🟢';
+
+      const lowerText = speechToText.toLowerCase();
+      const isSafetyText = ['hurt', 'scared', 'cry', 'alone', 'danger', 'abuse', 'दर्द', 'डर', 'భయం'].some(word => lowerText.includes(word));
+
+      if (isSafetyText) {
+        finalMood = 'Anxious / Distressed';
+        badge = '🔴';
+      } else if (confidence < 0.75 && rate < 1.8) {
+        finalMood = 'Hesitant / Reflective';
+        badge = '🟡';
+      } else if (avgVol < 0.015) {
+        finalMood = 'Soft-spoken / Shy';
+        badge = '🔵';
+      } else if (confidence > 0.88 && avgVol > 0.04) {
+        finalMood = 'Confident & Expressive';
+        badge = '🟢';
+      }
+
+      setStudentState(prev => ({
+        ...prev,
+        mood: finalMood,
+        moodBadge: badge,
+        confidence: Math.round(confidence * 100)
+      }));
+
       setCustomInputText(speechToText)
       setSpeakerState('thinking')
+
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (audioCtx) audioCtx.close();
+
       setTimeout(() => {
         processCustomInput(speechToText)
       }, 1200)
     }
 
     rec.onerror = () => {
+      clearInterval(volumeInterval);
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (audioCtx) audioCtx.close();
       setSpeakerState('idle')
     }
 
     rec.onend = () => {
+      clearInterval(volumeInterval);
+      if (stream) stream.getTracks().forEach(t => t.stop());
+      if (audioCtx) audioCtx.close();
       if (speakerState === 'listening') setSpeakerState('idle')
     }
 
@@ -778,181 +858,6 @@ function LiveDemoWidget({ lang, activeMode, setActiveMode }) {
     }, 4500)
   }
 
-  // Trigger scenario animations
-  const triggerScenario = (num) => {
-    setActiveScenario(num)
-    setSafetyTriggered(false)
-    let sText = ""
-    let pText = ""
-    let nextState = { ...studentState }
-
-    if (num === '1') {
-      sText = lang === 'हिंदी' ? "मुझे 3/4 मिला क्योंकि कुल 4 में से 3 टुकड़े खाए गए थे!" : lang === 'తెలుగు' ? "మొత్తం 4 ముక్కలలో 3 ముక్కలు తినబడ్డాయి కాబట్టి నాకు 3/4 వచ్చింది!" : "I got 3/4 because 3 slices were eaten out of 4 total!"
-      pText = lang === 'हिंदी' ? "बिल्कुल सही! 🌟 आपने इसे बहुत अच्छे से समझाया। चलिए अब मिश्रित भिन्नों पर चलते हैं!" : lang === 'తెలుగు' ? "ఖచ్చితంగా సరిపోయింది! 🌟 మీరు చాలా అందంగా వివరించారు. ఇప్పుడు మిశ్రమ భిన్నాలకు వెళ్దాం!" : "Spot on! 🌟 You explain that beautifully. Let's level up to mixed fractions now!"
-      
-      nextState.mood = 'Confident & Happy'
-      nextState.moodBadge = '🟢'
-      nextState.confidence = 95
-      nextState.mastery = 92
-      nextState.status = 'VERIFIED_MASTERED'
-      nextState.nextDifficulty = 'Class 8 Algebraic Fractions'
-      nextState.misconception = 'None'
-    } else if (num === '2') {
-      sText = lang === 'हिंदी' ? "अम... शायद 3/8? मुझे लगता है?" : lang === 'తెలుగు' ? "ఉమ్... బహుశా 3/8? నేను అనుకుంటున్నాను?" : "Um... maybe 3/8? I think?"
-      pText = lang === 'हिंदी' ? "बिल्कुल भी तनाव न लें! चलिए सोचते हैं: क्या टुकड़ों का आकार बदल गया जब हमने उन्हें एक साथ रखा?" : lang === 'తెలుగు' ? "అస్సలు కంగారు పడకండి! ఆలోచిద్దాం: ముక్కలను కలిపినప్పుడు వాటి పరిమాణం మారిందా?" : "No stress at all! Let's think: did the size of the slices change when we put them together?"
-      
-      nextState.mood = 'Hesitant / Unsure'
-      nextState.moodBadge = '🟡'
-      nextState.confidence = 40
-      nextState.mastery = 48
-      nextState.status = 'PROVISIONAL'
-      nextState.misconception = 'M001: Denominator Addition Error'
-    } else {
-      sText = lang === 'हिंदी' ? "मुझे यह गणित समझ नहीं आ रहा... यह बहुत कठिन है।" : lang === 'తెలుగు' ? "నాకు ఈ లెక్కలు అర్థం కావడం లేదు... ఇది చాలా కష్టంగా ఉంది." : "I don't get this math... it's too hard."
-      pText = lang === 'हिंदी' ? "अरे, एक सांस लो! गणित तो बस एक पहेली है। चलिए संख्याओं को भूल जाते हैं और इस केक को एक साथ काटते हैं!" : lang === 'తెలుగు' ? "హే, ఒకసారి ఊపిరి పీల్చుకోండి! లెక్కలు కేవలం ఒక పజిల్ మాత్రమే. ఒక క్షణం నంబర్లను మర్చిపోయి, ఈ కేక్‌ను కలిసి కట్ చేద్దాం!" : "Hey, take a breath! Math is just a puzzle. Let's forget the numbers for a second and slice this cake together!"
-      
-      nextState.mood = 'Frustrated / Confused'
-      nextState.moodBadge = '🔴'
-      nextState.confidence = 15
-      nextState.mastery = 30
-      nextState.status = 'UNKNOWN'
-      nextState.misconception = 'Severe Conceptual Block'
-    }
-
-    setSpeakerState('student_speaking')
-    setConversationHistory([
-      { sender: 'student', text: sText }
-    ])
-
-    setTimeout(() => {
-      setSpeakerState('prima_speaking')
-      setConversationHistory(prev => [
-        ...prev,
-        { sender: 'prima', text: pText }
-      ])
-      speakPRIMA(pText)
-      setStudentState(nextState)
-    }, 2200)
-
-    setTimeout(() => {
-      setSpeakerState('idle')
-    }, 5500)
-  }
-
-  // Dual Student Deterministic Walkthrough
-  const runDemoStep = (mode, step) => {
-    setDemoMode(mode)
-    setDemoStep(step)
-    setSafetyTriggered(false)
-    let sText = ""
-    let pText = ""
-    let nextState = { ...studentState }
-
-    if (mode === 'student_a') {
-      // Student A: Conceptual Struggler Walkthrough
-      if (step === 1) {
-        pText = "Hi Aarav! Let's learn fractions. What is 2/4 + 1/4?"
-        setConversationHistory([{ sender: 'prima', text: pText }])
-        nextState.status = 'UNKNOWN'
-        nextState.mastery = 35
-        nextState.confidence = 60
-        nextState.mood = 'Neutral'
-        nextState.moodBadge = '⚪'
-        setSpeakerState('prima_speaking')
-        speakPRIMA(pText)
-      } else if (step === 2) {
-        sText = "2/4 + 1/4 is 3/8 because 2+1=3 and 4+4=8!"
-        pText = "Aha, you added denominators! But denominators are the sizes of slices. Let's look at the cake helper below."
-        setConversationHistory([
-          { sender: 'prima', text: "What is 2/4 + 1/4?" },
-          { sender: 'student', text: sText },
-          { sender: 'prima', text: pText }
-        ])
-        nextState.misconception = 'M001: Denominator Addition Error'
-        nextState.intervention = 'Cake Slicing Visual proof'
-        nextState.mood = 'Hesitant / Unsure'
-        nextState.moodBadge = '🟡'
-        nextState.confidence = 35
-        nextState.mastery = 40
-        setCakeSlices(4)
-        setActiveScenario('3') // show visual cake
-        setSpeakerState('prima_speaking')
-        speakPRIMA(pText)
-      } else if (step === 3) {
-        sText = "Oh, I see! Slices divided into 8 parts are way smaller than 4 parts!"
-        pText = "Spot on! So, when we add slices of the same size, the size stays 4. What is the sum?"
-        setConversationHistory([
-          { sender: 'student', text: "2/4 + 1/4 is 3/8 because 2+1=3 and 4+4=8!" },
-          { sender: 'prima', text: "But denominators are the sizes of slices..." },
-          { sender: 'student', text: sText },
-          { sender: 'prima', text: pText }
-        ])
-        nextState.misconception = 'None'
-        nextState.status = 'VERIFICATION'
-        nextState.mood = 'Confident & Happy'
-        nextState.moodBadge = '🟢'
-        nextState.confidence = 70
-        nextState.mastery = 65
-        setSpeakerState('prima_speaking')
-        speakPRIMA(pText)
-      } else if (step === 4) {
-        sText = "It is 3/4! Because we only count the slices: 2 + 1 = 3."
-        pText = "Perfect! Mastery verified Aarav! You did fantastic."
-        setConversationHistory([
-          { sender: 'student', text: "Slices divided into 8 parts are way smaller!" },
-          { sender: 'prima', text: "So, what is the sum?" },
-          { sender: 'student', text: sText },
-          { sender: 'prima', text: pText }
-        ])
-        nextState.status = 'VERIFIED_MASTERED'
-        nextState.mastery = 85
-        nextState.confidence = 90
-        setSpeakerState('prima_speaking')
-        speakPRIMA(pText)
-      }
-    } else {
-      // Student B: Confident Learner Walkthrough
-      if (step === 1) {
-        pText = "Hi! Let's learn fractions. What is 2/4 + 1/4?"
-        setConversationHistory([{ sender: 'prima', text: pText }])
-        nextState.status = 'UNKNOWN'
-        setSpeakerState('prima_speaking')
-        speakPRIMA(pText)
-      } else if (step === 2) {
-        sText = "It is 3/4. Slices are the same size, so we only add numerators."
-        pText = "Correct! Let's verify: would 1/2 be bigger than 1/10? Why?"
-        setConversationHistory([
-          { sender: 'prima', text: "What is 2/4 + 1/4?" },
-          { sender: 'student', text: sText },
-          { sender: 'prima', text: pText }
-        ])
-        nextState.status = 'VERIFICATION'
-        nextState.mood = 'Confident & Happy'
-        nextState.moodBadge = '🟢'
-        nextState.confidence = 95
-        nextState.mastery = 80
-        setSpeakerState('prima_speaking')
-        speakPRIMA(pText)
-      } else if (step === 3) {
-        sText = "Yes, 1/2 is much bigger because dividing a whole into 2 parts gives much larger slices than dividing into 10 parts!"
-        pText = "Exceptional reasoning! Mastery verified. Let's accelerate to mixed algebraic fractions!"
-        setConversationHistory([
-          { sender: 'student', text: "It is 3/4. Slices are the same size..." },
-          { sender: 'prima', text: "Would 1/2 be bigger than 1/10?" },
-          { sender: 'student', text: sText },
-          { sender: 'prima', text: pText }
-        ])
-        nextState.status = 'VERIFIED_MASTERED'
-        nextState.mastery = 95
-        nextState.nextDifficulty = 'Class 8 Algebraic Fractions'
-        setSpeakerState('prima_speaking')
-        speakPRIMA(pText)
-      }
-    }
-
-    setStudentState(nextState)
-  }
-
   // Draw Audio Wave bars
   const renderWaveform = () => {
     const barHeights = [4, 12, 18, 28, 32, 24, 18, 10, 4, 12, 20, 26, 30, 18, 12, 6]
@@ -1011,95 +916,9 @@ function LiveDemoWidget({ lang, activeMode, setActiveMode }) {
             PRIMA Conversational AI Mentor Canvas
           </h2>
           <p className="text-sm sm:text-base text-[#1E293B]/70 font-medium mt-2 max-w-2xl mx-auto">
-            Interact with PRIMA live using your voice, preview built-in safety responses, or select a deterministic walkthrough to demonstrate active Socratic reasoning.
+            Interact with PRIMA live using your voice, preview built-in safety responses, or see live pedagogical feedback.
           </p>
         </div>
-
-        {/* Demo Mode Toggle Tabs */}
-        <div className="flex justify-center gap-2 mb-10 bg-white p-1 rounded-2xl border-2 border-[#1E293B] max-w-xl mx-auto shadow-[3px_3px_0px_0px_rgba(30,41,59,1)]">
-          <button
-            onClick={() => {
-              setDemoMode('interactive')
-              setConversationHistory([])
-              setStudentState(prev => ({ ...prev, status: 'PROVISIONAL', mastery: 54, misconception: 'None' }))
-            }}
-            className={`flex-1 text-center py-2.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
-              demoMode === 'interactive'
-                ? 'bg-[#1E293B] text-white'
-                : 'text-[#1E293B] hover:bg-[#FAF8F5]'
-            }`}
-          >
-            Live Conversation
-          </button>
-          <button
-            onClick={() => {
-              runDemoStep('student_a', 1)
-            }}
-            className={`flex-1 text-center py-2.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
-              demoMode === 'student_a'
-                ? 'bg-[#E07A5F] text-white border border-[#1E293B]'
-                : 'text-[#E07A5F] hover:bg-[#FAF8F5]'
-            }`}
-          >
-            Student A: Struggler
-          </button>
-          <button
-            onClick={() => {
-              runDemoStep('student_b', 1)
-            }}
-            className={`flex-1 text-center py-2.5 rounded-xl text-xs font-black transition-all cursor-pointer ${
-              demoMode === 'student_b'
-                ? 'bg-[#81B29A] text-white border border-[#1E293B]'
-                : 'text-[#81B29A] hover:bg-[#FAF8F5]'
-            }`}
-          >
-            Student B: Confident
-          </button>
-        </div>
-
-        {/* Walkthrough controller buttons for deterministic modes */}
-        {demoMode !== 'interactive' && (
-          <div className="bg-[#F2CC8F]/30 border-2 border-[#1E293B] rounded-3xl p-5 mb-8 text-center max-w-2xl mx-auto shadow-sm">
-            <span className="text-xs font-black uppercase text-[#1E293B]/60 tracking-wider block mb-2">
-              Walkthrough Steps (Click Next to Demo to Judges)
-            </span>
-            <div className="flex flex-wrap justify-center gap-3">
-              {demoMode === 'student_a' ? (
-                <>
-                  {[1, 2, 3, 4].map(step => (
-                    <button
-                      key={step}
-                      onClick={() => runDemoStep('student_a', step)}
-                      className={`px-4 py-2 rounded-xl text-xs font-black border-2 transition-all cursor-pointer ${
-                        demoStep === step
-                          ? 'bg-[#E07A5F] text-white border-[#1E293B] shadow-[2px_2px_0px_0px_rgba(30,41,59,1)]'
-                          : 'bg-white text-[#1E293B] border-[#1E293B]/20 hover:bg-[#FAF8F5]'
-                      }`}
-                    >
-                      Step {step}: {step === 1 ? 'Start Question' : step === 2 ? 'Denominator Error' : step === 3 ? 'Intervention' : 'Mastered'}
-                    </button>
-                  ))}
-                </>
-              ) : (
-                <>
-                  {[1, 2, 3].map(step => (
-                    <button
-                      key={step}
-                      onClick={() => runDemoStep('student_b', step)}
-                      className={`px-4 py-2 rounded-xl text-xs font-black border-2 transition-all cursor-pointer ${
-                        demoStep === step
-                          ? 'bg-[#81B29A] text-white border-[#1E293B] shadow-[2px_2px_0px_0px_rgba(30,41,59,1)]'
-                          : 'bg-white text-[#1E293B] border-[#1E293B]/20 hover:bg-[#FAF8F5]'
-                      }`}
-                    >
-                      Step {step}: {step === 1 ? 'Start Question' : step === 2 ? 'Correct Answer' : 'Verification Success'}
-                    </button>
-                  ))}
-                </>
-              )}
-            </div>
-          </div>
-        )}
 
         {/* Core Canvas Simulator */}
         <div className="grid lg:grid-cols-12 gap-8 items-stretch">
@@ -1269,53 +1088,28 @@ function LiveDemoWidget({ lang, activeMode, setActiveMode }) {
                 ))}
               </div>
 
-              {/* Predefined scenario / inputs fallback container */}
-              {demoMode === 'interactive' && (
-                <div className="border-t-2 border-[#1E293B]/10 pt-4 space-y-4">
-                  {/* Demo Interactive Prompt Helper buttons */}
-                  <div className="flex flex-wrap gap-2 justify-center">
-                    <button
-                      onClick={() => processCustomInput("I think it is 3/8 because 4 + 4 is 8!")}
-                      className="bg-white border-2 border-[#1E293B] px-3 py-1.5 rounded-xl text-[10px] font-black shadow-[2px_2px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                    >
-                      ✏️ Simulate: "I think 3/8..." (Misconception A)
-                    </button>
-                    <button
-                      onClick={() => processCustomInput("The answer is 3/4")}
-                      className="bg-white border-2 border-[#1E293B] px-3 py-1.5 rounded-xl text-[10px] font-black shadow-[2px_2px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                    >
-                      ✏️ Simulate: "The answer is 3/4" (Correct)
-                    </button>
-                    <button
-                      onClick={triggerPredefinedSafety}
-                      className="bg-[#E07A5F]/15 border-2 border-[#E07A5F] text-[#E07A5F] px-3 py-1.5 rounded-xl text-[10px] font-black shadow-[2px_2px_0px_0px_rgba(224,122,95,1)] hover:-translate-y-[1px] cursor-pointer"
-                    >
-                      ⚠️ Simulate Child Distress (Safety response check)
-                    </button>
-                  </div>
-
-                  {/* Fallback Text Input */}
-                  <div className="flex gap-2">
-                    <input
-                      type="text"
-                      value={customInputText}
-                      onChange={(e) => setCustomInputText(e.target.value)}
-                      onKeyDown={(e) => e.key === 'Enter' && processCustomInput(customInputText)}
-                      placeholder="Type your response to PRIMA here... (e.g. 'I think 3/8' or '3/4')"
-                      className="flex-grow border-2 border-[#1E293B] rounded-xl px-4 py-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#81B29A]/50 bg-[#FAF8F5]"
-                    />
-                    <button
-                      onClick={() => processCustomInput(customInputText)}
-                      className="bg-[#1E293B] text-white border-2 border-[#1E293B] px-4 py-2.5 rounded-xl text-xs font-black shadow-[2px_2px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                    >
-                      Send
-                    </button>
-                  </div>
+              {/* Fallback Text Input */}
+              <div className="border-t-2 border-[#1E293B]/10 pt-4 space-y-4">
+                <div className="flex gap-2">
+                  <input
+                    type="text"
+                    value={customInputText}
+                    onChange={(e) => setCustomInputText(e.target.value)}
+                    onKeyDown={(e) => e.key === 'Enter' && processCustomInput(customInputText)}
+                    placeholder="Type your response to PRIMA here... (e.g. 'I think 3/8' or '3/4')"
+                    className="flex-grow border-2 border-[#1E293B] rounded-xl px-4 py-2.5 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-[#81B29A]/50 bg-[#FAF8F5]"
+                  />
+                  <button
+                    onClick={() => processCustomInput(customInputText)}
+                    className="bg-[#1E293B] text-white border-2 border-[#1E293B] px-4 py-2.5 rounded-xl text-xs font-black shadow-[2px_2px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
+                  >
+                    Send
+                  </button>
                 </div>
-              )}
+              </div>
 
-              {/* Dynamic visual aid cake-slicer for Scenario 3 or Student A's Denominator error walkthrough */}
-              {((activeScenario === '3' && demoMode === 'interactive') || (demoMode === 'student_a' && demoStep >= 2 && demoStep <= 3)) && (
+              {/* Dynamic visual aid cake-slicer for Scenario 3 */}
+              {activeScenario === '3' && (
                 <motion.div
                   initial={{ opacity: 0, height: 0 }}
                   animate={{ opacity: 1, height: 'auto' }}
@@ -1604,7 +1398,7 @@ function ImmersiveTeachingSession({
   const [conversationHistory, setConversationHistory] = useState([])
   const [customText, setCustomText] = useState('')
   const [safetyTriggered, setSafetyTriggered] = useState(false)
-  const [activeStep, setActiveStep] = useState(0)
+
 
   // Real-time emotional telemetry states
   const [detectedMood, setDetectedMood] = useState('Engaged & Steady')
@@ -2514,158 +2308,6 @@ function AppDashboard({
     setTimeout(() => setSpeakerState('idle'), 4000)
   }
 
-  // Walkthrough trigger for Student A / B
-  const startWalkthrough = (mode, step) => {
-    setActiveStep(step)
-    setSafetyTriggered(false)
-    let sText = ""
-    let pText = ""
-    let nextStudentState = { ...student }
-
-    if (mode === 'student_a') {
-      if (selectedTopic === 'Fractions') {
-        if (step === 1) {
-          pText = greetText[lang]
-          setConversationHistory([{ sender: 'prima', text: pText }])
-          nextStudentState.status = "UNKNOWN"
-          nextStudentState.confidence = 50
-        } else if (step === 2) {
-          sText = "I think 2/4 + 1/4 = 3/8 because 2+1=3 and 4+4=8."
-          pText = "No stress Aarav! But did the size of the slices change when we combined them? Let's check the cake visualizer below."
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          nextStudentState.misconception = "M001: Denominator Addition Error"
-          nextStudentState.intervention = "Pizza Counter-example"
-          nextStudentState.mood = "Hesitant / Unsure"
-          nextStudentState.moodBadge = "🟡"
-          nextStudentState.confidence = 35
-          setCakeSlices(4)
-        } else if (step === 3) {
-          sText = "Oh! Dividing into 8 slices makes them smaller! The size stays 4."
-          pText = "Perfect! So what is the actual sum of 2 slices of size 4 and 1 slice of size 4?"
-          setConversationHistory([
-            { sender: 'student', text: "Combining slices doesn't change their size..." },
-            { sender: 'prima', text: pText }
-          ])
-          nextStudentState.misconception = "None"
-          nextStudentState.status = "VERIFICATION"
-          nextStudentState.confidence = 70
-        } else if (step === 4) {
-          sText = "It is 3/4!"
-          pText = "Wonderful! Mastery Verified Aarav! Excellent reasoning."
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          nextStudentState.status = "VERIFIED_MASTERED"
-          nextStudentState.mastery.Fractions = 90
-          nextStudentState.confidence = 95
-        }
-      } else {
-        // Decimals student A
-        if (step === 1) {
-          pText = greetDecimalsText[lang]
-          setConversationHistory([{ sender: 'prima', text: pText }])
-          nextStudentState.status = "UNKNOWN"
-          nextStudentState.confidence = 55
-        } else if (step === 2) {
-          sText = "0.15 is bigger because 15 is bigger than 4."
-          pText = "Good try Aarav! But look at the grids below. 0.4 represents 4 tenths (40 blocks shaded) while 0.15 is only 15 blocks. See the difference?"
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          nextStudentState.misconception = "M002: Longer Decimal is Larger"
-          nextStudentState.intervention = "Place Value Shading Grid"
-          nextStudentState.mood = "Hesitant / Unsure"
-          nextStudentState.moodBadge = "🟡"
-          nextStudentState.confidence = 40
-        } else if (step === 3) {
-          sText = "Oh, I see! 0.4 is actually 40 blocks out of 100! So 0.4 is larger."
-          pText = "Perfect! Let's verify: is 0.3 still bigger than 0.08? Why?"
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          nextStudentState.misconception = "None"
-          nextStudentState.status = "VERIFICATION"
-          nextStudentState.confidence = 75
-        } else if (step === 4) {
-          sText = "Yes, because 0.3 is 30 hundredths and 0.08 is only 8 hundredths!"
-          pText = "Sensational! Mastery verified."
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          nextStudentState.status = "VERIFIED_MASTERED"
-          nextStudentState.mastery.Decimals = 85
-          nextStudentState.confidence = 95
-        }
-      }
-    } else {
-      // Student B: Confident Walkthrough
-      if (selectedTopic === 'Fractions') {
-        if (step === 1) {
-          pText = greetText[lang]
-          setConversationHistory([{ sender: 'prima', text: pText }])
-          nextStudentState.status = "UNKNOWN"
-        } else if (step === 2) {
-          sText = "It is 3/4 because the denominator represents the whole count of slices, which does not change."
-          pText = "Fantastic Aarav! Would 1/2 still be bigger than 1/10? Why?"
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          nextStudentState.status = "VERIFICATION"
-          nextStudentState.mastery.Fractions = 80
-          nextStudentState.confidence = 95
-        } else if (step === 3) {
-          sText = "Yes, because splitting into 2 parts gives much larger pieces than splitting into 10 parts!"
-          pText = "Exceptional reasoning Aarav! Mastery verified. Advancing to algebra."
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          nextStudentState.status = "VERIFIED_MASTERED"
-          nextStudentState.mastery.Fractions = 95
-          nextStudentState.nextDifficulty = "Class 8 Algebraic Fractions"
-        }
-      } else {
-        // Decimals student B
-        if (step === 1) {
-          pText = greetDecimalsText[lang]
-          setConversationHistory([{ sender: 'prima', text: pText }])
-        } else if (step === 2) {
-          sText = "0.4 is bigger because 4 tenths is equal to 40 hundredths, which is larger than 15 hundredths."
-          pText = "Exactly! Let's verify: is 0.3 bigger than 0.08? Why?"
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          nextStudentState.status = "VERIFICATION"
-          nextStudentState.mastery.Decimals = 75
-          nextStudentState.confidence = 98
-        } else if (step === 3) {
-          sText = "Yes, 0.3 is 30 hundredths and 0.08 is only 8 hundredths."
-          pText = "Perfect explanation Aarav! Mastery verified. Advancing to negative powers."
-          setConversationHistory([
-            { sender: 'student', text: sText },
-            { sender: 'prima', text: pText }
-          ])
-          nextStudentState.status = "VERIFIED_MASTERED"
-          nextStudentState.mastery.Decimals = 95
-        }
-      }
-    }
-
-    setStudent(nextStudentState)
-    setSpeakerState('prima_speaking')
-    speakVoice(pText)
-    setTimeout(() => setSpeakerState('idle'), 3500)
-  }
-
   // Toggle cake slices for fractions
   const toggleCake = (idx) => {
     const updated = [...eatenSlices]
@@ -3113,324 +2755,6 @@ function AppDashboard({
                     </div>
                   </div>
                 </div>
-              </motion.div>
-            )}
-
-            {/* TABS 3: 1-ON-1 VOICE MENTOR SESSION */}
-            {appTab === 'session' && (
-              <motion.div
-                initial={{ opacity: 0, y: 10 }}
-                animate={{ opacity: 1, y: 0 }}
-                exit={{ opacity: 0 }}
-                className="space-y-6"
-              >
-                
-                {/* Topic selector bar */}
-                <div className="flex gap-4 justify-center bg-white p-2 rounded-2xl border-2 border-[#1E293B] shadow-sm max-w-md mx-auto">
-                  <button
-                    onClick={() => setSelectedTopic('Fractions')}
-                    className={`flex-1 py-2 rounded-xl text-xs font-black cursor-pointer border transition-all ${
-                      selectedTopic === 'Fractions' ? 'bg-[#81B29A] text-white border-[#1E293B]' : 'bg-[#FAF8F5] text-[#1E293B]/70 hover:bg-[#FAF8F5]'
-                    }`}
-                  >
-                    🍕 Fractions Demo
-                  </button>
-                  <button
-                    onClick={() => setSelectedTopic('Decimals')}
-                    className={`flex-1 py-2 rounded-xl text-xs font-black cursor-pointer border transition-all ${
-                      selectedTopic === 'Decimals' ? 'bg-[#81B29A] text-white border-[#1E293B]' : 'bg-[#FAF8F5] text-[#1E293B]/70 hover:bg-[#FAF8F5]'
-                    }`}
-                  >
-                    🔢 Decimals Demo
-                  </button>
-                </div>
-
-                {/* Dual Student Walkthrough Controller */}
-                <div className="bg-[#F2CC8F]/30 border-2 border-[#1E293B] rounded-3xl p-5 text-center max-w-xl mx-auto shadow-sm">
-                  <span className="text-[10px] font-black uppercase text-[#1E293B]/60 tracking-wider block mb-2">
-                    Deterministic Walkthrough Controller (For Judges)
-                  </span>
-                  <div className="flex flex-wrap justify-center gap-3">
-                    <div className="w-full flex justify-center gap-2 mb-2 border-b border-[#1E293B]/10 pb-2">
-                      <span className="text-xs font-bold text-[#E07A5F]">👦 Student A: Struggler</span>
-                      {[1, 2, 3, 4].map(step => (
-                        <button
-                          key={step}
-                          onClick={() => startWalkthrough('student_a', step)}
-                          className={`w-7 h-7 rounded-full text-xs font-black border transition-all cursor-pointer ${
-                            activeStep === step ? 'bg-[#E07A5F] text-white border-[#1E293B] shadow-[2px_2px_0px_0px_rgba(30,41,59,1)]' : 'bg-white border-[#1E293B]/20 hover:bg-[#FAF8F5]'
-                          }`}
-                        >
-                          {step}
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="w-full flex justify-center gap-2">
-                      <span className="text-xs font-bold text-[#81B29A]">👧 Student B: Confident</span>
-                      {[1, 2, 3].map(step => (
-                        <button
-                          key={step}
-                          onClick={() => startWalkthrough('student_b', step)}
-                          className={`w-7 h-7 rounded-full text-xs font-black border transition-all cursor-pointer ${
-                            activeStep === step ? 'bg-[#81B29A] text-white border-[#1E293B] shadow-[2px_2px_0px_0px_rgba(30,41,59,1)]' : 'bg-white border-[#1E293B]/20 hover:bg-[#FAF8F5]'
-                          }`}
-                        >
-                          {step}
-                        </button>
-                      ))}
-                    </div>
-                  </div>
-                </div>
-
-                {/* Live AI Mentor Session Window */}
-                <div className="grid lg:grid-cols-12 gap-8 items-stretch">
-                  
-                  {/* LEFT: Mascot, Wave, Controls */}
-                  <div className="lg:col-span-4 bg-white border-2 border-[#1E293B] rounded-3xl p-6 shadow-[4px_4px_0px_0px_rgba(30,41,59,1)] flex flex-col justify-between">
-                    
-                    {/* Mascot */}
-                    <div className="text-center py-4">
-                      <motion.div
-                        animate={{ y: [-5, 5, -5] }}
-                        transition={{ duration: 3, repeat: Infinity, ease: 'easeInOut' }}
-                        className="w-20 h-20 rounded-full bg-[#F2CC8F] border-2 border-[#1E293B] flex items-center justify-center text-4xl mx-auto shadow-[3px_3px_0px_0px_rgba(30,41,59,1)]"
-                      >
-                        ⭐
-                      </motion.div>
-                      <h4 className="font-black text-base text-[#1E293B] mt-3">PRIMA Star</h4>
-                      <span className="text-[9px] font-black uppercase text-[#1E293B]/40 block mt-0.5">Classes 3–5 Math Tutor</span>
-                    </div>
-
-                    {/* Waveform monitor */}
-                    <div className="bg-[#FAF8F5] border-2 border-[#1E293B] rounded-2xl p-4 my-4 text-center">
-                      <span className="text-[9px] font-black uppercase text-[#1E293B]/30 block mb-2">Vocal Monitor</span>
-                      {renderWave()}
-                      <span className="text-[10px] font-black text-[#1E293B]/60 block mt-2">
-                        {speakerState === 'student_speaking' ? '👧 Student Speaking...' : speakerState === 'prima_speaking' ? '🔊 PRIMA Speaking...' : speakerState === 'listening' ? '🎙️ Listening...' : speakerState === 'thinking' ? '🤔 Thinking...' : '💤 Idle'}
-                      </span>
-                    </div>
-
-                    {/* Microphone trigger */}
-                    <div className="text-center">
-                      <button
-                        onClick={triggerVoiceInput}
-                        className={`w-14 h-14 rounded-full border-2 border-[#1E293B] flex items-center justify-center mx-auto shadow-[3px_3px_0px_0px_rgba(30,41,59,1)] transition-all cursor-pointer ${
-                          speakerState === 'listening' ? 'bg-[#E07A5F] text-white animate-pulse' : 'bg-[#F2CC8F] text-[#1E293B]'
-                        }`}
-                      >
-                        <Mic size={20} />
-                      </button>
-                      <span className="text-[10px] font-black text-[#1E293B] block mt-2">Click to speak to PRIMA</span>
-                    </div>
-
-                  </div>
-
-                  {/* RIGHT: Telemetry Dashboard & Chats */}
-                  <div className="lg:col-span-8 flex flex-col gap-6">
-                    
-                    {/* Live telemetry */}
-                    <div className="bg-white border-2 border-[#1E293B] rounded-3xl p-5 shadow-[4px_4px_0px_0px_rgba(30,41,59,1)]">
-                      <span className="text-xs font-black uppercase text-[#1E293B]/40 block mb-3">📊 AI Telemetry Dashboard</span>
-                      
-                      <div className="grid sm:grid-cols-2 gap-4">
-                        <div>
-                          <span className="text-[9px] font-black text-[#1E293B]/40 uppercase tracking-wider block mb-1">Detected Mood</span>
-                          <div className="inline-flex items-center gap-2 bg-[#FAF8F5] border border-[#1E293B]/20 rounded-xl px-3 py-1.5 font-black text-xs text-[#1E293B] w-full">
-                            <span>{student.moodBadge}</span>
-                            <span>{student.mood}</span>
-                          </div>
-                        </div>
-
-                        <div>
-                          <span className="text-[9px] font-black text-[#1E293B]/40 uppercase tracking-wider block mb-1">Vocal Confidence</span>
-                          <div className="flex items-center gap-2">
-                            <div className="flex-grow bg-[#FAF8F5] border border-[#1E293B]/20 rounded-full h-3 overflow-hidden">
-                              <div className="h-full bg-[#81B29A] rounded-full" style={{ width: `${student.confidence}%` }} />
-                            </div>
-                            <span className="text-xs font-black">{student.confidence}%</span>
-                          </div>
-                        </div>
-                      </div>
-                    </div>
-
-                    {/* Socratic chat log */}
-                    <div className="bg-white border-2 border-[#1E293B] rounded-3xl p-6 shadow-[4px_4px_0px_0px_rgba(30,41,59,1)] flex-grow flex flex-col justify-between min-h-[260px]">
-                      
-                      <div className="space-y-4 mb-4">
-                        <span className="text-[10px] font-black uppercase text-[#1E293B]/40 block">Dialogue History</span>
-                        
-                        {conversationHistory.length === 0 && (
-                          <div className="flex items-start gap-3 flex-row-reverse">
-                            <div className="w-8 h-8 rounded-xl bg-[#1E293B] text-white border-2 border-[#1E293B] flex items-center justify-center font-bold text-xs flex-shrink-0">
-                              ⭐
-                            </div>
-                            <div className="bg-[#81B29A]/15 border-2 border-[#81B29A] rounded-2xl rounded-tr-none px-4 py-2.5 max-w-md">
-                              <span className="text-[8px] font-black text-[#81B29A] uppercase block mb-0.5">PRIMA Mentor</span>
-                              <p className="font-bold text-xs text-[#1E293B]">
-                                {selectedTopic === 'Fractions' ? greetText[lang] : greetDecimalsText[lang]}
-                              </p>
-                            </div>
-                          </div>
-                        )}
-
-                        {conversationHistory.map((chat, idx) => (
-                          <div key={idx} className={`flex items-start gap-3 ${chat.sender === 'prima' ? 'flex-row-reverse' : ''}`}>
-                            <div className={`w-8 h-8 rounded-xl border-2 border-[#1E293B] flex items-center justify-center font-bold text-xs flex-shrink-0 ${
-                              chat.sender === 'prima' ? 'bg-[#1E293B] text-white' : 'bg-[#F2CC8F] text-[#1E293B]'
-                            }`}>
-                              {chat.sender === 'prima' ? '⭐' : '👦'}
-                            </div>
-                            <div className={`border-2 border-[#1E293B] rounded-2xl px-4 py-2.5 max-w-md ${
-                              chat.sender === 'prima' ? 'bg-[#81B29A]/15 border-[#81B29A] rounded-tr-none' : 'bg-[#FAF8F5] rounded-tl-none'
-                            }`}>
-                              <span className={`text-[8px] font-black uppercase block mb-0.5 ${chat.sender === 'prima' ? 'text-[#81B29A]' : 'text-[#1E293B]/40'}`}>
-                                {chat.sender === 'prima' ? 'PRIMA Mentor' : 'Student'}
-                              </span>
-                              <p className="font-bold text-xs text-[#1E293B]">{chat.text}</p>
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-
-                      {/* Controls helper */}
-                      <div className="border-t border-[#1E293B]/10 pt-4 space-y-4">
-                        <div className="flex flex-wrap gap-2 justify-center">
-                          {selectedTopic === 'Fractions' ? (
-                            <>
-                              <button
-                                onClick={() => processInput("I think 2/4 + 1/4 = 3/8 because we add denominators!")}
-                                className="bg-white border-2 border-[#1E293B] px-3 py-1.5 rounded-xl text-[9px] font-black shadow-[2px_2px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                              >
-                                🍕 Say denominator error (3/8)
-                              </button>
-                              <button
-                                onClick={() => processInput("The answer is 3/4")}
-                                className="bg-white border-2 border-[#1E293B] px-3 py-1.5 rounded-xl text-[9px] font-black shadow-[2px_2px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                              >
-                                🍕 Say correct answer (3/4)
-                              </button>
-                            </>
-                          ) : (
-                            <>
-                              <button
-                                onClick={() => processInput("0.15 is bigger because 15 is larger than 4")}
-                                className="bg-white border-2 border-[#1E293B] px-3 py-1.5 rounded-xl text-[9px] font-black shadow-[2px_2px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                              >
-                                🔢 Say longer decimal error (0.15)
-                              </button>
-                              <button
-                                onClick={() => processInput("0.4 is larger because it equals 40 hundredths")}
-                                className="bg-white border-2 border-[#1E293B] px-3 py-1.5 rounded-xl text-[9px] font-black shadow-[2px_2px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                              >
-                                🔢 Say correct decimal answer (0.4)
-                              </button>
-                            </>
-                          )}
-                          <button
-                            onClick={triggerPredefinedSafety}
-                            className="bg-[#E07A5F]/15 border-2 border-[#E07A5F] text-[#E07A5F] px-3 py-1.5 rounded-xl text-[9px] font-black shadow-[2px_2px_0px_0px_rgba(224,122,95,1)] hover:-translate-y-[1px] cursor-pointer"
-                          >
-                            ⚠️ Simulate Child Distress
-                          </button>
-                        </div>
-
-                        {/* Text inputs */}
-                        <div className="flex gap-2">
-                          <input
-                            type="text"
-                            value={customText}
-                            onChange={(e) => setCustomText(e.target.value)}
-                            onKeyDown={(e) => e.key === 'Enter' && processInput(customText)}
-                            placeholder="Type response to PRIMA here... (e.g. 3/8 or 0.15)"
-                            className="flex-grow border-2 border-[#1E293B] rounded-xl px-4 py-2 text-xs font-semibold bg-[#FAF8F5]"
-                          />
-                          <button
-                            onClick={() => processInput(customText)}
-                            className="bg-[#1E293B] text-white border-2 border-[#1E293B] px-4 py-2 rounded-xl text-xs font-black shadow-[2px_2px_0px_0px_rgba(30,41,59,1)] hover:-translate-y-[1px] cursor-pointer"
-                          >
-                            Send
-                          </button>
-                        </div>
-                      </div>
-
-                    </div>
-
-                  </div>
-
-                </div>
-
-                {/* Socratic Visual Intervention Area */}
-                {selectedTopic === 'Fractions' ? (
-                  // Fraction slice aid
-                  <div className="bg-white border-2 border-[#1E293B] rounded-3xl p-6 shadow-[4px_4px_0px_0px_rgba(30,41,59,1)]">
-                    <h4 className="font-black text-sm text-[#1E293B] mb-2">🎨 Socratic Intervention: Cake Slicing Aid</h4>
-                    <p className="text-xs text-[#1E293B]/60 mb-4">
-                      Tap cake parts below to eat them. See how dividing a whole cake into more pieces makes each slice smaller!
-                    </p>
-
-                    <div className="flex gap-2 mb-4 justify-center">
-                      {[2, 4, 8].map(slices => (
-                        <button
-                          key={slices}
-                          onClick={() => { setCakeSlices(slices); setEatenSlices(new Array(slices).fill(false)); }}
-                          className={`px-3 py-1.5 rounded-xl text-xs font-black border-2 cursor-pointer transition-all ${
-                            cakeSlices === slices ? 'bg-[#F2CC8F] border-[#1E293B] shadow-[2px_2px_0px_0px_rgba(30,41,59,1)]' : 'bg-white border-[#1E293B]/10 hover:bg-[#FAF8F5]'
-                          }`}
-                        >
-                          {slices} Slices
-                        </button>
-                      ))}
-                    </div>
-
-                    <div className="w-36 h-36 mx-auto relative mb-4">
-                      <svg viewBox="0 0 100 100" className="w-full h-full filter drop-shadow-md">
-                        <circle cx="50" cy="50" r="45" fill="#E8D1B5" stroke="#1E293B" strokeWidth="2.5" />
-                        {Array.from({ length: cakeSlices }).map((_, idx) => {
-                          const angle = 360 / cakeSlices
-                          const startAngle = idx * angle
-                          const endAngle = (idx + 1) * angle
-                          const rad = Math.PI / 180
-                          const x1 = 50 + 42 * Math.cos(startAngle * rad)
-                          const y1 = 50 + 42 * Math.sin(startAngle * rad)
-                          const x2 = 50 + 42 * Math.cos(endAngle * rad)
-                          const y2 = 50 + 42 * Math.sin(endAngle * rad)
-                          
-                          const d = `M 50 50 L ${x1} ${y1} A 42 42 0 0 1 ${x2} ${y2} Z`
-                          const isEaten = eatenSlices[idx]
-
-                          return (
-                            <path
-                              key={idx}
-                              d={d}
-                              fill={isEaten ? '#FAF8F5' : '#E07A5F'}
-                              stroke="#1E293B"
-                              strokeWidth="1.5"
-                              onClick={() => toggleCake(idx)}
-                              className="hover:opacity-95 transition-all cursor-pointer"
-                            />
-                          )
-                        })}
-                        <circle cx="50" cy="50" r="4" fill="#1E293B" />
-                      </svg>
-                    </div>
-
-                    <div className="text-center font-black text-xs text-[#1E293B]">
-                      Eaten Parts: {eatenSlices.filter(Boolean).length} / {cakeSlices} ({(eatenSlices.filter(Boolean).length / cakeSlices).toFixed(2)} eaten)
-                    </div>
-                  </div>
-                ) : (
-                  // Place value grid comparator decimals
-                  <div className="bg-white border-2 border-[#1E293B] rounded-3xl p-6 shadow-[4px_4px_0px_0px_rgba(30,41,59,1)]">
-                    <h4 className="font-black text-sm text-[#1E293B] mb-2">🎨 Socratic Intervention: Place Value Grid Comparator</h4>
-                    <p className="text-xs text-[#1E293B]/60 mb-4">
-                      PRIMA shades hundredths blocks. Compare why 0.4 (40 hundredths) covers more area than 0.15 (15 hundredths)!
-                    </p>
-
-                    <DecimalPlaceValueGrid value1={decimalsValue1} value2={decimalsValue2} />
-                  </div>
-                )}
-
               </motion.div>
             )}
 
